@@ -1,0 +1,13 @@
+// Config for Fantasy Sky Colors
+
+// All but FS_OZONE act on planets with air around stars hotter or cooler than the Sun.
+#define FS_BRIGHTNESS 1.0   // sky and haze brightness: 2.0 = twice as bright, 0.5 = half. Auto exposure evens most of this out
+#define FS_STRENGTH   1.0   // 0.0 = no fantasy colors or clouds, 0.5 = halfway, 1.0 = full fantasy colors. FS_OZONE has its own switch
+#define FS_SUNSET     1.0   // 1.0 = normal red glow at sunset, 0.0 = fantasy color there too
+#define FS_TWILIGHT   0.0   // 0.0 = natural dusk, right for the auto exposure modes; 1.0 = much brighter dusk, for the default HDR mode
+#define FS_FAR        0.5   // fantasy strength on the skies least like Earth's: 1.0 = full on every planet, 0.5 = half, 0.0 = none. No effect on the Earth model at default Hue
+#define FS_CLOUDS     0.7   // cloud tint: 0.0 = normal clouds, the next two settings do nothing; 1.0 = full fantasy color
+#define FS_CLOUD_HUE  0.5   // daytime cloud color between 0.0 = rose and 1.0 = violet (as seen at M5). Subtle while FS_CLOUD_SATURATION is low
+#define FS_CLOUD_SATURATION 0.375 // daytime cloud saturation: 1.0 = vivid, 0.6 = version 7, 0.375 = calm, 0.0 = gray
+#define FS_OZONE      1.0   // Sun-like stars: 1.0 = ozone turns the yellow twilight blue, as on the real Earth, 0.0 = the game's normal sky, 2.0 = twice the effect
+#define FS_OZONE_GROUND 1.0 // ozone in the haze and light on land, sea and clouds too: 1.0 = yes, 0.0 = only in the sky, in case that runs faster

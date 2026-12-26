@@ -1,16 +1,8 @@
-// FANTASY STARLIGHT, version 16. Settings: edit, save, then in game enter edit mode and press Ctrl+F5.
-// All but FS_OZONE act on planets with air around stars hotter or cooler than the Sun.
-#define FS_BRIGHTNESS 1.0   // sky and haze brightness: 2.0 = twice as bright, 0.5 = half. Auto exposure evens most of this out
-#define FS_STRENGTH   1.0   // 0.0 = no fantasy colors or clouds, 0.5 = halfway, 1.0 = full fantasy colors. FS_OZONE has its own switch
-#define FS_SUNSET     1.0   // 1.0 = normal red glow at sunset, 0.0 = fantasy color there too
-#define FS_TWILIGHT   0.0   // 0.0 = natural dusk, right for the auto exposure modes; 1.0 = much brighter dusk, for the default HDR mode
-#define FS_FAR        0.5   // fantasy strength on the skies least like Earth's: 1.0 = full on every planet, 0.5 = half, 0.0 = none. No effect on the Earth model at default Hue
-#define FS_CLOUDS     0.7   // cloud tint: 0.0 = normal clouds, the next two settings do nothing; 1.0 = full fantasy color
-#define FS_CLOUD_HUE  0.5   // daytime cloud color between 0.0 = rose and 1.0 = violet (as seen at M5). Subtle while FS_CLOUD_SATURATION is low
-#define FS_CLOUD_SATURATION 0.375 // daytime cloud saturation: 1.0 = vivid, 0.6 = version 7, 0.375 = calm, 0.0 = gray
-#define FS_OZONE      1.0   // Sun-like stars: 1.0 = ozone turns the yellow twilight blue, as on the real Earth, 0.0 = the game's normal sky, 2.0 = twice the effect
+#include "fantasy_skies_config.glh"
 
-#define FANTASY_STARLIGHT 16   // do not change: tells planet.glsl that this file is the one in use
+// FANTASY STARLIGHT, version 1.0.0.
+// Inspired by the "Stellar Type and Kinds of Sunlight" section of this page: https://web.archive.org/web/20100711071904/http://www.orionsarm.com/xcms.php?r=oa-page&page=gen_skyonalienworlds
+#define FANTASY_STARLIGHT 19   // do not change: tells planet.glsl that this file is the one in use
 
 // Based on the atmo_common.glh of Donatelo200's Improved Atmospheric Rendering, with fantasy starlight colors added
 // The include file for SpaceEngine's planetary surface shaders
@@ -43,7 +35,24 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifdef _FRAGMENT_
+// FANTASY STARLIGHT: a star's colors and the planet's share of them are the same for every pixel. Ground, clouds and sea therefore
+// look them up in the vertex shader, which runs far less often. Comment out the next line to look them up per pixel instead.
+#define FS_PER_VERTEX
+
+// planet.glsl and water.glsl include this file in both of their shaders, and only they set HORIZON_FIX. The sky keeps the lookup per pixel.
+#if defined(FS_PER_VERTEX) && defined(HORIZON_FIX) && (defined(_VERTEX_) || defined(_FRAGMENT_))
+#define FS_SHARED
+#endif
+// water.glsl works through the lights in order: transmittanceDens, irradiance, inscatterGround. So the current light needs no search,
+// and irradiance can work out the haze as well, once for both versions of inscatterGround. Light from rings breaks that order.
+#if defined(HORIZON_FIX) && !defined(TILING_FIX_MODE) && !defined(RINGS)
+#define FS_SEA_ONCE
+#endif
+#if defined(FS_SEA_ONCE) || (defined(FS_PLANET) && !defined(RINGS))
+#define FS_LIGHT_KNOWN
+#endif
+
+#if defined(_FRAGMENT_) || defined(FS_SHARED)
 
 //-----------------------------------------------------------------------------
 // Size of lookup textures
@@ -122,66 +131,48 @@ const vec3 FS_LUM = vec3(0.2126, 0.7152, 0.0722);
 
 // Star temperature from its optical luminosity / radius^2 (natural logarithms).
 // Measured in the game: L5.2, M9, M5.7, M0.3, K5.6, Sun, B5. The rows for 7050, 10150 and above 15400 K are estimates.
-const int   FS_NC = 11;
-const float FS_CX[FS_NC] = float[FS_NC](-7.91175, -4.77036, -3.82014, -2.00391, -1.26548, 0.00000, 0.80200, 1.97269, 2.94283, 3.52342, 4.59915);
-const float FS_CY[FS_NC] = float[FS_NC](7.35244, 7.78114, 7.97625, 8.24565, 8.35702, 8.66077, 8.86078, 9.22523, 9.64212, 9.92329, 10.61644);
+// Natural logarithm of a star's temperature. The table is written as a sum of straight pieces, which graphics
+// cards work out much faster than looking up entries in a list.
+float FsStarLogT(int i)
+{
+    float r = max(LightParams[i].x, 1e-10);
+    float x = log(max(LightParams[i].y / r / r / 46239.0, 1e-30));
+    float y = 7.35244 + 0.1364683 * min(x - (-7.91175), 3.14139) + 0.6443531 * max(x - 3.52342, 0.0);
+    y += dot(clamp((x - vec4(-4.77036, -3.82014, -2.00391, -1.26548)) / vec4(0.95022, 1.81623, 0.73843, 1.26548), 0.0, 1.0), vec4(0.19511, 0.26940, 0.11137, 0.30375));
+    y += dot(clamp((x - vec4(0.00000, 0.80200, 1.97269, 2.94283)) / vec4(0.80200, 1.17069, 0.97014, 0.58059), 0.0, 1.0), vec4(0.20001, 0.36445, 0.41689, 0.28117));
+    return clamp(y, 5.857933, 10.819778);
+}
 
-// Sky colors (linear RGB) by star temperature, hot to cold: overhead and at the horizon
-const int   FS_NT  = 25;
-const int   FS_SUN = 9;
-const float FS_T[FS_NT] = float[FS_NT](50000.0, 41400.0, 31400.0, 15700.0, 9700.0, 8080.0, 7220.0, 6550.0, 5930.0, 5770.0, 5660.0, 5270.0, 4890.0, 4700.0, 4510.0, 4320.0, 3850.0, 3060.0, 2270.0, 1590.0, 1250.0, 900.0, 600.0, 450.0, 350.0);
-const vec3  FS_Z[FS_NT] = vec3[FS_NT](
-    vec3(0.04231, 0.01370, 0.47932),
-    vec3(0.04216, 0.01460, 0.48002),
-    vec3(0.04186, 0.01637, 0.48137),
-    vec3(0.04029, 0.02546, 0.48799),
-    vec3(0.03730, 0.04182, 0.49860),
-    vec3(0.03498, 0.05398, 0.50562),
-    vec3(0.03273, 0.06539, 0.51165),
-    vec3(0.02963, 0.08069, 0.51902),
-    vec3(0.01850, 0.13287, 0.53948),
-    vec3(0.01850, 0.13287, 0.53948),
-    vec3(0.02928, 0.13713, 0.54789),
-    vec3(0.07837, 0.15347, 0.58088),
-    vec3(0.10643, 0.16120, 0.59701),
-    vec3(0.16203, 0.17423, 0.62519),
-    vec3(0.22295, 0.18605, 0.65202),
-    vec3(0.27468, 0.19462, 0.67244),
-    vec3(0.09084, 0.02956, 0.27468),
-    vec3(0.00439, 0.00182, 0.00802),
-    vec3(0.02588, 0.00310, 0.00333),
-    vec3(0.06848, 0.00304, 0.00243),
-    vec3(0.06482, 0.00294, 0.00245),
-    vec3(0.05781, 0.00273, 0.00243),
-    vec3(0.04963, 0.00242, 0.00225),
-    vec3(0.03974, 0.00199, 0.00192),
-    vec3(0.02956, 0.00152, 0.00152));
-const vec3  FS_H[FS_NT] = vec3[FS_NT](
-    vec3(0.45079, 0.57758, 0.93869),
-    vec3(0.45227, 0.57942, 0.93849),
-    vec3(0.45519, 0.58304, 0.93811),
-    vec3(0.46976, 0.60100, 0.93614),
-    vec3(0.49448, 0.63115, 0.93260),
-    vec3(0.51182, 0.65209, 0.92997),
-    vec3(0.52744, 0.67080, 0.92751),
-    vec3(0.54754, 0.69467, 0.92421),
-    vec3(0.61050, 0.76815, 0.91310),
-    vec3(0.61050, 0.76815, 0.91310),
-    vec3(0.60593, 0.75727, 0.91270),
-    vec3(0.58868, 0.71650, 0.91093),
-    vec3(0.58061, 0.69760, 0.90996),
-    vec3(0.56705, 0.66609, 0.90811),
-    vec3(0.55473, 0.63776, 0.90620),
-    vec3(0.54572, 0.61721, 0.90466),
-    vec3(0.45641, 0.36625, 0.76052),
-    vec3(0.08866, 0.05286, 0.19462),
-    vec3(0.23594, 0.06557, 0.22008),
-    vec3(0.47932, 0.07227, 0.21586),
-    vec3(0.47431, 0.06419, 0.15237),
-    vec3(0.43415, 0.05127, 0.10702),
-    vec3(0.37825, 0.04063, 0.08296),
-    vec3(0.31017, 0.03046, 0.06093),
-    vec3(0.23840, 0.02122, 0.04231));
+// How much of the fantasy colors a star gets: 0 for Sun-like stars. Next to nothing counts as 0, so that the Sun itself needs no coloring.
+float FsWeight(float logT)
+{
+    float T = exp(logT), w = (T > 5772.0) ? smoothstep(5772.0, 6550.0, T) : 1.0 - smoothstep(5270.0, 5760.0, T);
+    return w < 0.0005 ? 0.0 : w;
+}
+
+// Square roots of the fantasy sky colors: straight pieces again, from the hottest star to the coolest.
+vec3 FsZenith(float y)   // overhead
+{
+    vec3 c = vec3(0.205694, 0.117047, 0.692329);
+    c += mat4x3(-0.000365, 0.003783, 0.000505,  -0.000732, 0.007115, 0.000974,  -0.003873, 0.031617, 0.004754,  -0.007592, 0.044937, 0.007553) * clamp((vec4(10.819778, 10.631036, 10.354563, 9.661416) - y) / vec4(0.188742, 0.276473, 0.693147, 0.481535), 0.0, 1.0);
+    c += mat4x3(-0.006103, 0.027837, 0.004953,  -0.006115, 0.023379, 0.004228,  -0.008781, 0.028345, 0.005133,  -0.036119, 0.080454, 0.014063) * clamp((vec4(9.179881, 8.997147, 8.884610, 8.787220) - y) / vec4(0.182734, 0.112537, 0.097390, 0.099441), 0.0, 1.0);
+    c += mat4x3(0.000000, 0.000000, 0.000000,  0.035099, 0.005797, 0.005703,  0.108832, 0.021442, 0.021959,  0.046290, 0.009745, 0.010509) * clamp((vec4(8.687779, 8.660427, 8.641179, 8.569786) - y) / vec4(0.027352, 0.019248, 0.071394, 0.074838), 0.0, 1.0);
+    c += mat4x3(0.076293, 0.015911, 0.018025,  0.069646, 0.013926, 0.016788,  0.051923, 0.009822, 0.012547,  -0.222702, -0.269227, -0.295925) * clamp((vec4(8.494948, 8.455318, 8.414052, 8.371011) - y) / vec4(0.039630, 0.041265, 0.043042, 0.115182), 0.0, 1.0);
+    c += mat4x3(-0.235140, -0.129269, -0.434545,  0.094616, 0.013016, -0.031848,  0.100814, -0.000541, -0.008411,  -0.007089, -0.000914, 0.000202) * clamp((vec4(8.255828, 8.026170, 7.727535, 7.371489) - y) / vec4(0.229658, 0.298635, 0.356046, 0.240590), 0.0, 1.0);
+    c += mat4x3(-0.014161, -0.001972, -0.000202,  -0.017659, -0.003056, -0.001861,  -0.023429, -0.004584, -0.003616,  -0.027419, -0.005622, -0.004831) * clamp((vec4(7.130899, 6.802395, 6.396930, 6.109248) - y) / vec4(0.328504, 0.405465, 0.287682, 0.251314), 0.0, 1.0);
+    return c;
+}
+vec3 FsHorizon(float y)   // at the horizon
+{
+    vec3 c = vec3(0.671409, 0.759987, 0.968860);
+    c += mat4x3(0.001101, 0.001210, -0.000103,  0.002167, 0.002374, -0.000196,  0.010713, 0.011671, -0.001018,  0.017802, 0.019208, -0.001831) * clamp((vec4(10.819778, 10.631036, 10.354563, 9.661416) - y) / vec4(0.188742, 0.276473, 0.693147, 0.481535), 0.0, 1.0);
+    c += mat4x3(0.012223, 0.013071, -0.001363,  0.010835, 0.011503, -0.001276,  0.013709, 0.014445, -0.001715,  0.041386, 0.042973, -0.005796) * clamp((vec4(9.179881, 8.997147, 8.884610, 8.787220) - y) / vec4(0.182734, 0.112537, 0.097390, 0.099441), 0.0, 1.0);
+    c += mat4x3(0.000000, 0.000000, 0.000000,  -0.002930, -0.006229, -0.000209,  -0.011160, -0.023749, -0.000927,  -0.005277, -0.011239, -0.000508) * clamp((vec4(8.687779, 8.660427, 8.641179, 8.569786) - y) / vec4(0.027352, 0.019248, 0.071394, 0.074838), 0.0, 1.0);
+    c += mat4x3(-0.008950, -0.019081, -0.000970,  -0.008225, -0.017545, -0.001003,  -0.006073, -0.012972, -0.000809,  -0.063147, -0.180441, -0.079058) * clamp((vec4(8.494948, 8.455318, 8.414052, 8.371011) - y) / vec4(0.039630, 0.041265, 0.043042, 0.115182), 0.0, 1.0);
+    c += mat4x3(-0.377823, -0.375273, -0.430920,  0.187978, 0.026153, 0.027969,  0.206593, 0.012764, -0.004519,  -0.003628, -0.015473, -0.074261) * clamp((vec4(8.255828, 8.026170, 7.727535, 7.371489) - y) / vec4(0.229658, 0.298635, 0.356046, 0.240590), 0.0, 1.0);
+    c += mat4x3(-0.029801, -0.026929, -0.063207,  -0.043880, -0.024860, -0.039111,  -0.058091, -0.027041, -0.041188,  -0.068667, -0.028857, -0.041146) * clamp((vec4(7.130899, 6.802395, 6.396930, 6.109248) - y) / vec4(0.328504, 0.405465, 0.287682, 0.251314), 0.0, 1.0);
+    return c;
+}
 
 // Hue, Saturation and Bright from the planet editor, as the game applies them
 bool FsSlidersMoved()
@@ -230,51 +221,62 @@ vec2 FsTint(vec3 c)
 // How strongly the fantasy colors apply to this planet: 1 for the Earth model with default Hue and Saturation,
 // falling to FS_FAR as the planet's own daylight color (with Hue, without Saturation) moves away from Earth's, up to the opposite color.
 // The model's color is read from its scattering table at one fixed spot: 44 degrees up, a white star at 44 degrees, 90 degrees apart.
-const vec3 FS_EARTH = vec3(0.222, 0.474, 1.0);   // measured in the game with seven stars
+const vec2 FS_EARTH = vec2(-0.036800, -0.148767);   // FsTint of (0.222, 0.474, 1.0), measured in the game with seven stars
 float fsShare = -1.0;        // below 0 = not looked up yet
 float fsOz    = 0.0;         // how much ozone this planet gets: all of it with Earth's sky color, none on planets of another color
-void FsPlanet()              // call this before using the two above
+void FsFindPlanet()
 {
-    if (fsShare >= 0.0) return;
     fsShare = 1.0;
     vec4 t = texture4D(sqrt(AtmoParams3.x), 0.7, 0.7, 0.5 * float(RES_NU) - 1.0, 0.5);
     vec3 c = t.rgb * phaseFunctionR(0.0) + getMie(t) * phaseFunctionM(0.0);
     float l = dot(c, FS_LUM);
     if (!(l > 1e-12 && l < 1e12)) return;
-    vec2  e = FsTint(FS_EARTH);
-    float far = distance(FsTint(FsHue(c / l)), e) / (2.0 * length(e));   // 1 = as far as the opposite color
+    float far = distance(FsTint(FsHue(c / l)), FS_EARTH) / 0.306502;   // 1 = as far as the opposite color
     fsOz    = FS_OZONE * (1.0 - smoothstep(0.10, 0.35, far));
     fsShare = mix(1.0, FS_FAR, clamp((far - 0.10) / 0.78, 0.0, 1.0));
 }
 
-// The tables again, for a quick search
-const vec4 FS_T1 = vec4(41400.0, 31400.0, 15700.0, 9700.0);
-const vec4 FS_T2 = vec4(8080.0, 7220.0, 6550.0, 5930.0);
-const vec4 FS_T3 = vec4(5770.0, 5660.0, 5270.0, 4890.0);
-const vec4 FS_T4 = vec4(4700.0, 4510.0, 4320.0, 3850.0);
-const vec4 FS_T5 = vec4(3060.0, 2270.0, 1590.0, 1250.0);
-const vec3 FS_T6 = vec3(900.0, 600.0, 450.0);
-const vec4 FS_C1 = vec4(-4.77036, -3.82014, -2.00391, -1.26548);
-const vec4 FS_C2 = vec4(0.00000, 0.80200, 1.97269, 2.94283);
-float FsStarTemp(int i)
+#ifdef FS_SHARED
+// Zenith color and weight, horizon color and temperature of each star, then fsShare and fsOz
+#ifdef _VERTEX_
+flat out vec4 fsZen[4];
+flat out vec4 fsHor[4];
+flat out vec2 fsPla;
+void FsVertexMain();
+void main()
 {
-    float r = max(LightParams[i].x, 1e-10);
-    float x = log(max(LightParams[i].y / r / r / 46239.0, 1e-30));
-    int k = int(dot(step(FS_C1, vec4(x)) + step(FS_C2, vec4(x)), vec4(1.0)) + step(3.52342, x));   // place in the table
-    float y = FS_CY[k] + (x - FS_CX[k]) * (FS_CY[k + 1] - FS_CY[k]) / (FS_CX[k + 1] - FS_CX[k]);
-    return clamp(exp(y), FS_T[FS_NT - 1], FS_T[0]);
+    FsFindPlanet();
+    fsPla = vec2(fsShare, fsOz);
+    for (int i = 0; i < 4; i++)
+    {
+        fsZen[i] = vec4(0.0);
+        fsHor[i] = vec4(0.0);
+        if (i >= NLights || FS_STRENGTH <= 0.0) continue;
+        float logT = FsStarLogT(i);
+        fsZen[i] = vec4(FsZenith(logT), FsWeight(logT));
+        fsHor[i] = vec4(FsHorizon(logT), logT);
+    }
+    FsVertexMain();
 }
+#define main FsVertexMain   // the main() of planet.glsl or water.glsl, called above
+#else
+flat in vec4 fsZen[4];
+flat in vec4 fsHor[4];
+flat in vec2 fsPla;
+vec4 FsStarZen(int i) { return i < 1 ? fsZen[0] : i < 2 ? fsZen[1] : i < 3 ? fsZen[2] : fsZen[3]; }
+vec4 FsStarHor(int i) { return i < 1 ? fsHor[0] : i < 2 ? fsHor[1] : i < 3 ? fsHor[2] : fsHor[3]; }
+float FsStarWeight(int i) { return i < 1 ? fsZen[0].w : i < 2 ? fsZen[1].w : i < 3 ? fsZen[2].w : fsZen[3].w; }
+void FsPlanet() { fsShare = fsPla.x; fsOz = fsPla.y; }
+#endif
+#else
+vec4 FsStarZen(int i) { return vec4(FsZenith(FsStarLogT(i)), 0.0); }
+vec4 FsStarHor(int i) { float y = FsStarLogT(i); return vec4(FsHorizon(y), y); }
+float FsStarWeight(int i) { return FsWeight(FsStarLogT(i)); }
+void FsPlanet() { if (fsShare < 0.0) FsFindPlanet(); }   // call this before using fsShare and fsOz
+#endif
 
-// How much of the fantasy colors a star of temperature T gets: 0 for Sun-like stars
-float FsWeight(float T) { return (T > 5772.0) ? smoothstep(5772.0, 6550.0, T) : 1.0 - smoothstep(5270.0, 5760.0, T); }
-
-// Place of a star in the color tables: between entries k and k + 1
-void FsPlace(float T, out int k, out float f)
-{
-    // Last entry that is not cooler than the star
-    k = int(dot(step(T, FS_T1) + step(T, FS_T2) + step(T, FS_T3) + step(T, FS_T4) + step(T, FS_T5), vec4(1.0)) + dot(step(T, FS_T6), vec3(1.0)));
-    f = clamp(log(FS_T[k] / T) / log(FS_T[k] / FS_T[k + 1]), 0.0, 1.0);
-}
+#endif
+#ifdef _FRAGMENT_
 
 // Mixes the normal color a with the fantasy color b. Color and brightness are mixed separately,
 // so that a dark fantasy sky is not drowned out by a bright normal one.
@@ -295,28 +297,21 @@ vec3 FsMix(vec3 a, vec3 b, float share)
 // sunMu: sine of the star's height above the horizon
 // lift:  1 = brighten the dusk, 0 = leave its brightness alone (light from rings)
 // def:   the same light with the planet editor's Hue
-// w:     how much of the result to use, 0 = default sky
+// FsPlanet must have run
 // The caller multiplies the result by LightColor[i], so it is divided out here.
-vec3 FsFantasy(vec3 nat, vec3 def, int i, float mu, float sunMu, float lift, out float w)
+vec3 FsFantasy(vec3 nat, vec3 def, int i, float mu, float sunMu, float lift)
 {
-    w = 0.0;
     vec3  lc = LightColor[i].rgb;
     float ll = max(lc.r, max(lc.g, lc.b));   // light level; the game dims red and blue stars, this evens them out
-    if (ll <= 0.0 || FS_STRENGTH <= 0.0) return nat;
-    float T = FsStarTemp(i);
-    w = FsWeight(T);
-    if (w <= 0.0) return nat;                // Sun-like stars keep the default sky
+    if (ll <= 0.0) return nat;
     // Models with a MieG above 1 (Pinkworld) give negative light in places, which the steps below cannot handle
     nat = max(nat, 0.0);
     def = max(def, 0.0);
 
-    int   k;
-    float f;
-    FsPlace(T, k, f);
     float t = pow(max(1.0 - asin(clamp(mu, 0.0, 1.0)) * 0.63661977, 0.0), 2.6);
 
-    vec3 target = mix(mix(sqrt(FS_Z[k]), sqrt(FS_Z[k + 1]), f), mix(sqrt(FS_H[k]), sqrt(FS_H[k + 1]), f), t);
-    vec3 sun    = mix(sqrt(FS_Z[FS_SUN]), sqrt(FS_H[FS_SUN]), t);
+    vec3 target = mix(FsStarZen(i).rgb, FsStarHor(i).rgb, t);
+    vec3 sun    = mix(vec3(0.136015, 0.364513, 0.734493), vec3(0.781345, 0.876442, 0.955563), t);
     target *= target;
     sun    *= sun;
 
@@ -341,25 +336,46 @@ vec3 FsFantasy(vec3 nat, vec3 def, int i, float mu, float sunMu, float lift, out
     fan *= 1.0 + (gain - 1.0) / (1.0 + gain * max(fan.r, max(fan.g, fan.b)) / 0.05);
 
     // FS_STRENGTH joins the mix, so that half strength looks like half. Brightness comes last, so it scales the whole sky evenly.
-    FsPlanet();
     vec3 sky = FsMix(def * lc, fan, fsShare * FS_STRENGTH);
     // Saturation works on the finished color, so that it reaches the fantasy colors too
     sky = FsSaturate(sky, mix(1.0, AtmoColAdjust.y, clamp(FS_STRENGTH, 0.0, 1.0))) / max(lc, vec3(ll * 1e-3));
     return sky * mix(1.0, FS_BRIGHTNESS, clamp(FS_STRENGTH, 0.0, 1.0));
 }
 
+// A star is not worth coloring while a far brighter one is up. fsDay = light of the stars that are up here
+float fsDay = -1.0;          // below 0 = not added up yet
+float FsLevel(int i) { return max(LightColor[i].r, max(LightColor[i].g, LightColor[i].b)); }
+bool  FsFaint(int i)
+{
+    if (NLights < 2) return false;
+    if (fsDay < 0.0)
+    {
+        fsDay = 0.0;
+        vec3 n = normalize(FragPos);
+        for (int k = 0; k < min(NLights, MAX_LIGHTS); k++)
+            if (dot(n, normalize(LightPos[k] - FragPos)) > 0.05) fsDay += FsLevel(k);
+    }
+    return FsLevel(i) < 3e-4 * fsDay;
+}
+int fsKnown = 0;             // the light being worked on, where FS_LIGHT_KNOWN is set
+
 // Finds the light at a given height above the ground point being drawn
 int FsLightAt(float muS, out float bestD)
 {
+#ifdef FS_LIGHT_KNOWN
+    bestD = 0.0;
+    return fsKnown;
+#else
     int best = 0;
     bestD = 1e30;
     vec3 n = normalize(FragPos);
     for (int i = 0; i < min(NLights, MAX_LIGHTS); i++)
     {
-        float d = abs(dot(n, normalize(LightPos[i] - FragPos)) - muS);
+        float mu = dot(n, normalize(LightPos[i] - FragPos)), d = abs(mu - muS);
         if (d < bestD) { bestD = d; best = i; }
     }
     return best;
+#endif
 }
 
 vec3 transmittanceAnalytic(float r, float mu, float d);
@@ -403,15 +419,16 @@ vec2 FsNode(int i)
     vec2 n = (j == 0) ? vec2(0.033765, 0.085662) : (j == 1) ? vec2(0.169395, 0.180381) : vec2(0.380690, 0.233957);
     return vec2((i < 3) ? n.x : 1.0 - n.x, n.y);
 }
-vec3 FsOzone(vec3 lightVec, float maxLen)
+// For the sky. It takes several steps, so sea and ground use the short formula below: near the horizon the game
+// draws many small pieces of sea over each other, and there this cost half the frame rate.
+vec3 FsOzone(vec3 lightVec)
 {
     float r0 = max(EyeR, Radiuses.x + 0.001 * Radiuses.z), nu = dot(eyeVec, lightVec);
     vec2  H = AtmoParams2.zw;
     // A sky ray that would run into the ground gets the value at the horizon
-    bool  sky = maxLen > 1e8, near = sky || EyeH < 0.5;
-    float eMu = sky ? max(EyeMu, -sqrt(max(1.0 - Radiuses.x * Radiuses.x / (r0 * r0), 0.0))) : EyeMu;
+    float eMu = max(EyeMu, -sqrt(max(1.0 - Radiuses.x * Radiuses.x / (r0 * r0), 0.0)));
     float b0 = r0 * eMu, q0 = r0 * r0 - b0 * b0, s0 = sqrt(q0);
-    float D = min(-b0 + sqrt(max(Radiuses.y * Radiuses.y - q0, 0.0)), maxLen);
+    float D = -b0 + sqrt(max(Radiuses.y * Radiuses.y - q0, 0.0));
     if (D <= 0.0) return vec3(1.0);
     // Where the ray leaves the planet's shadow
     float A = max(1.0 - nu * nu, 1e-6), B = b0 - r0 * EyeMuS * nu, C = r0 * r0 * (1.0 - EyeMuS * EyeMuS) - Radiuses.x * Radiuses.x;
@@ -433,8 +450,9 @@ vec3 FsOzone(vec3 lightVec, float maxLen)
     {
         vec2  node = FsNode(i);
         float x = node.x, w = node.y;
-        // The samples crowd where the air is thick: near a low viewer, or at the ground
-        if (near) { w *= 2.0 * x; x *= x; } else { w *= 2.0 * (1.0 - x); x *= 2.0 - x; }
+        // The samples crowd near the viewer, where the air is thick
+        w *= 2.0 * x;
+        x *= x;
         vec2  span = i < 6 ? vec2(ts, D) : vec2(0.0, ts);
         float t = mix(span.x, span.y, x), b = b0 + t, r = sqrt(q0 + b * b);
         w *= span.y - span.x;
@@ -465,20 +483,65 @@ vec3 FsOzone(vec3 lightVec, float maxLen)
     return vec3(with / without.rg, 1.0);
 }
 
+// Short formula: all ozone in one thin layer. Ozone from a point outward to space, s as above
+float FsOzThin(float r, float s)
+{
+    float H = AtmoParams2.z, l = max(Radiuses.x + 3.1 * H, r);
+    return 1.875 * H * (1.0 - smoothstep(1.25 * H, 5.0 * H, r - Radiuses.x)) * l / sqrt(max((l - s) * (l + s), 0.0) + 0.15 * H * Radiuses.x);
+}
+float FsOzThinRay(float r, float mu)
+{
+    float s = r * sqrt(max(1.0 - mu * mu, 0.0)), u = FsOzThin(r, s);
+    return mu < 0.0 ? 2.0 * FsOzThin(s, s) - u : u;
+}
+// Haze in front of sea and ground, as if all its light came from one point of the view ray.
+// The numbers were fitted to the calculation in steps, for viewers from the ground to far out in space.
+vec3 FsOzoneGround(vec3 lightVec)
+{
+    float H = AtmoParams2.z, R = Radiuses.x, D = eyeVecLength;
+    float r0 = max(EyeR, R + 0.001 * Radiuses.z), nu = dot(eyeVec, lightVec), b0 = r0 * EyeMu, q0 = r0 * r0 - b0 * b0;
+    // Where the ray leaves the planet's shadow
+    float A = max(1.0 - nu * nu, 1e-4), B = b0 - r0 * EyeMuS * nu, C = r0 * r0 * (1.0 - EyeMuS * EyeMuS) - R * R;
+    float ts = (EyeMuS < 0.0 && C < 0.0) ? clamp((sqrt(max(B * B - A * C, 0.0)) - B) / A, 0.0, D) : 0.0;
+    // The point: about a scale height above the ground by day, higher up at dusk
+    float low = max(-(r0 * EyeMuS + D * nu) / R, 0.0);
+    float t = max(D - min((1.318 + 38.5 * low) * H / (max(-(b0 + D) / R, 0.0) + 0.073), (0.5 + 0.49 * min(4.7 * low, 1.0)) * D), ts);
+    float b = b0 + t, r = sqrt(q0 + b * b), muS = clamp((r0 * EyeMuS + t * nu) / r, -1.0, 1.0), s = r * sqrt(1.0 - muS * muS);
+    float s0 = sqrt(q0), ov = max(FsOzThin(r, s0) - FsOzThin(r0, s0), 0.0);
+    vec2  air = 0.468 * AtmoParams1.x * sqrt(6.28 * H * R) * (AtmoRayleigh.rg + 1.5 * AtmoMieExt.rg);
+    float sun, dip = 1.0;
+    if (muS < 0.0)
+    {
+        float sg = max(s, R);
+        sun  = 2.0 * FsOzThin(sg, sg) - FsOzThin(r, sg);
+        air *= exp(min((R - s) / H, 6.0));
+        dip  = exp(min(s - R, 0.0) / (1.5 * H));
+    }
+    else
+    {
+        sun  = FsOzThin(r, s);
+        air *= exp((R - r) / H) / (1.0 + 48.4 * muS);
+    }
+    // Light straight from the star, and light that was scattered before and crossed the whole layer
+    vec2 straight = (D - ts) / D * exp(-min(air, 60.0));
+    straight /= straight + 0.012 * dip + 1e-20;
+    return vec3(mix(FsOzLoss(ov + 82.6 * H, 2.5).rg, FsOzLoss(ov + sun, min(air.g, 46.0)).rg, straight), 1.0);
+}
+
 // The part of light i that keeps its normal color, 1 for Sun-like stars
-float FsNormal(int i) { return FS_STRENGTH <= 0.0 ? 1.0 : 1.0 - FsWeight(FsStarTemp(i)); }
+float FsNormal(int i) { return FS_STRENGTH <= 0.0 ? 1.0 : 1.0 - FsStarWeight(i); }
 
 // Direct light on ground, sea and clouds. tr is what the air lets through, mu the sine of the star's height
 vec3 FsSunOzone(vec3 tr, float mu)
 {
-    if (FS_OZONE <= 0.0 || NLights < 1) return tr;
+    if (FS_OZONE <= 0.0 || FS_OZONE_GROUND <= 0.0 || NLights < 1) return tr;
     float dist;
     int   i = FsLightAt(mu, dist);
     float k = dist < 1e-4 ? FsNormal(i) : 0.0;   // otherwise it is light from rings
     if (k <= 0.0) return tr;
     FsPlanet();
     if (fsOz <= 0.0) return tr;
-    return tr * pow(FsOzLoss(FsOzRay(max(FragR, Radiuses.x), max(mu, 0.0)), -log(clamp(tr.g, 1e-9, 1.0))), vec3(k * fsOz));
+    return tr * pow(FsOzLoss(FsOzThinRay(max(FragR, Radiuses.x), max(mu, 0.0)), -log(clamp(tr.g, 1e-9, 1.0))), vec3(k * fsOz));
 }
 
 // Light of the whole sky on the ground
@@ -486,40 +549,52 @@ vec3 FsSkyOzone(float muS)
 {
     float r = max(Radiuses.x + 0.5 * AtmoParams2.z, muS < 0.0 ? Radiuses.x / sqrt(max(1.0 - muS * muS, 0.01)) + AtmoParams2.z : 0.0);
     float low = 1.0 - smoothstep(-0.05, 0.09, muS);   // at dusk most of it was scattered more than once
-    return pow(FsOzLoss(FsOzRay(r, muS) * (1.0 + 0.4 * low), 1.0 + 3.0 * low), vec3(fsOz));
+    return pow(FsOzLoss(FsOzThinRay(r, muS) * (1.0 + 0.4 * low), 1.0 + 3.0 * low), vec3(fsOz));
 }
 
-vec3  fsDir = vec3(0.0);     // where the scattered light comes from, if not straight from star i
-float fsLen = 0.0;           // length of the view ray for the sky, 0 = it ends at eyeVecLength
-
-// Light scattered toward the viewer, before the planet editor's color settings, which are applied here
-vec3 FsRecolor(vec3 raw, int i, float mu, float sunMu, float lift)
+// Looks up star i for FsColor and FsSkylight. ozone = the caller can add ozone. True if it is needed
+float fsW = 0.0;             // the star's weight
+bool FsLook(int i, bool ozone)
 {
-    float w  = FS_STRENGTH > 0.0 ? FsWeight(FsStarTemp(i)) : 0.0;
+    fsW = 0.0;
+    if (FsFaint(i)) return false;
+    if (FS_STRENGTH > 0.0)
+        fsW = FsStarWeight(i);
+    ozone = ozone && FS_OZONE > 0.0 && fsW < 1.0;
+    if (ozone || fsW > 0.0) FsPlanet();
+    return ozone && fsOz > 0.0;
+}
+
+// Light scattered toward the viewer, before the planet editor's color settings, which are applied here.
+// loss: what ozone lets through, for the normal part of the sky only. FsLook must have run for star i
+vec3 FsColor(vec3 raw, vec3 loss, int i, float mu, float sunMu, float lift)
+{
+    float w  = fsW;
     vec3  nor = vec3(0.0);
     bool  moved = FsSlidersMoved();
     if (w < 1.0)
     {
-        // Ozone, for the normal part of the sky only
-        vec3 loss = vec3(1.0);
-        if (FS_OZONE > 0.0 && max(raw.r, max(raw.g, raw.b)) > 1e-12)
-        {
-            FsPlanet();
-            if (fsOz > 0.0) loss = pow(max(FsOzone(dot(fsDir, fsDir) > 0.5 ? fsDir : normalize(LightPos[i] - FragPos), fsLen > 0.0 ? fsLen : eyeVecLength), 1e-9), vec3(fsOz));
-        }
         nor = FsEditor(moved ? raw * loss : raw, AtmoColAdjust.y);
         if (!moved) nor *= loss;
-        if (w <= 0.0) return nor;
+        if (FS_STRENGTH <= 0.0 || w <= 0.0) return nor;
     }
     // The part of Saturation that FsFantasy applies to the finished color is left out here
     vec3  own = FsEditor(raw, mix(AtmoColAdjust.y, 1.0, clamp(FS_STRENGTH, 0.0, 1.0)));
-    vec3  fan = FsFantasy(moved ? raw * AtmoParams1.y : own, own, i, mu, sunMu, lift, w);
+    vec3  fan = FsFantasy(moved ? raw * AtmoParams1.y : own, own, i, mu, sunMu, lift);
     vec3  c   = mix(nor, fan, w);
     // The recolored light can never be far brighter than the normal light. Anything else is a broken pixel: keep the normal color.
     vec3  lc  = LightColor[i].rgb;
     float got = dot(max(c, 0.0), lc), was = max(own.r, max(own.g, own.b)) * max(lc.r, max(lc.g, lc.b));
     float cap = 60.0 * max(FS_BRIGHTNESS, 1.0) * exp2(6.8 * FS_TWILIGHT);
     return (was > 1e-9 && got <= cap * was) ? c : own;
+}
+// The same for the haze in front of clouds
+vec3 FsRecolor(vec3 raw, int i, float mu, float sunMu, float lift)
+{
+    vec3 loss = vec3(1.0);
+    if (FsLook(i, FS_OZONE_GROUND > 0.0) && FS_OZONE > 0.0 && FS_OZONE_GROUND > 0.0)
+        loss = pow(max(FsOzoneGround(normalize(LightPos[i] - FragPos)), 1e-9), vec3(fsOz));
+    return FsColor(raw, loss, i, mu, sunMu, lift);
 }
 
 // The sky's normal color near the horizon in white light, with the planet editor's Hue
@@ -537,7 +612,7 @@ vec3 fsTint = vec3(1.0);     // cloud color under the star given to FsCloudLight
 vec3 FsCloudLightNext(vec3 light, int i, float sunMu)   // the same star again
 {
     vec3  lc = LightColor[i].rgb;
-    float ll = max(lc.r, max(lc.g, lc.b)), w = FsWeight(FsStarTemp(i));
+    float ll = max(lc.r, max(lc.g, lc.b)), w = FsStarWeight(i);
     if (ll <= 0.0 || w <= 0.0 || FS_CLOUDS <= 0.0 || !(dot(light, FS_LUM) > 1e-9)) return light;
 
     // High star: the pure tint. Low star: keep the reddening by the air on top of it.
@@ -550,13 +625,9 @@ vec3 FsCloudLightNext(vec3 light, int i, float sunMu)   // the same star again
 vec3 FsCloudLight(vec3 light, int i, float sunMu)
 {
     vec3  lc = LightColor[i].rgb;
-    float T  = FsStarTemp(i);
-    if (max(lc.r, max(lc.g, lc.b)) <= 0.0 || FsWeight(T) <= 0.0 || FS_CLOUDS <= 0.0) return light;
+    if (max(lc.r, max(lc.g, lc.b)) <= 0.0 || FsStarWeight(i) <= 0.0 || FS_CLOUDS <= 0.0) return light;
 
-    int   k;
-    float f;
-    FsPlace(T, k, f);
-    vec3  tint = mix(sqrt(FS_H[k]), sqrt(FS_H[k + 1]), f);
+    vec3  tint = FsStarHor(i).rgb;
     tint *= tint;
     // On planets unlike Earth, the clouds take the same mix of normal and fantasy color as the sky
     FsPlanet();
@@ -576,13 +647,13 @@ vec3 FsCloudPurity()
     for (int i = 0; i < min(NLights, MAX_LIGHTS); i++)
     {
         float mu = dot(n, normalize(LightPos[i] - FragPos));
-        float T  = FsStarTemp(i), w = FsWeight(T);
+        float w = FsStarWeight(i);
         float l  = dot(LightColor[i].rgb, FS_LUM) * clamp(mu + 0.1, 0.0, 1.0);
         sum += l;
         float day = l * w * smoothstep(-0.1, 0.5, mu);
         acc += day;
         // The coolest stars give the most colorful clouds, so mute those a little more (from M5.7 to M9)
-        mute += day * (1.0 - pow(FS_CLOUD_SATURATION, mix(1.36, 1.0, smoothstep(2395.0, 2911.0, T))));
+        mute += day * (1.0 - pow(FS_CLOUD_SATURATION, mix(1.36, 1.0, smoothstep(2395.0, 2911.0, exp(FsStarHor(i).w)))));
     }
     return clamp(vec3(acc * FS_CLOUDS * FS_CLOUD_HUE, acc * FS_CLOUDS / 0.7, mute * min(FS_CLOUDS / 0.7, 1.0)) / sum * FS_STRENGTH, 0.0, 1.0);
 }
@@ -595,25 +666,42 @@ vec3 FsGray(vec3 c, float amount)
 // Finds which light a direction belongs to
 int FsLight(vec3 lightVec, out float bestD)
 {
+#ifdef FS_LIGHT_KNOWN
+    bestD = 0.0;
+    return fsKnown;
+#else
     int best = 0;
     bestD = 1e30;
     for (int i = 0; i < min(NLights, MAX_LIGHTS); i++)
     {
-        vec3 d = normalize(LightPos[i] - FragPos) - lightVec;
+        vec3 l = normalize(LightPos[i] - FragPos), d = l - lightVec;
         if (dot(d, d) < bestD) { bestD = dot(d, d); best = i; }
     }
     return best;
+#endif
 }
 
-vec3 FsInscatter(vec3 nat, vec3 lightVec, float mu)
+// Finds the star for FsInscatter. True if the light needs ozone
+int   fsStar = -1;           // -1 = the planet's own glow, not starlight
+float fsMiss = 0.0;          // how far lightVec is off the star: more than 0 for light from rings
+bool FsStart(vec3 raw, vec3 lightVec)
 {
-    if (NLights < 1 || dot(lightVec, lightVec) < 0.5) return FsEditor(nat, AtmoColAdjust.y);  // planet's own glow, not starlight
-    float dist;
-    int i = FsLight(lightVec, dist);
-    fsDir = lightVec;
-    vec3 c = FsRecolor(nat, i, mu, EyeMuS, dist < 0.01 ? 1.0 : 0.0);
-    fsDir = vec3(0.0);
-    return c;
+    fsStar = -1;
+    if (NLights < 1 || dot(lightVec, lightVec) < 0.5) return false;
+    fsStar = FsLight(lightVec, fsMiss);
+    return FsLook(fsStar, max(raw.r, max(raw.g, raw.b)) > 1e-12);
+}
+
+vec3 FsInscatter(vec3 raw, vec3 loss, float mu)
+{
+    if (fsStar < 0) return FsEditor(raw, AtmoColAdjust.y);
+    return FsColor(raw, loss, fsStar, mu, EyeMuS, fsMiss < 0.01 ? 1.0 : 0.0);
+}
+vec3 FsInscatterGround(vec3 raw, vec3 lightVec)
+{
+    vec3 loss = vec3(1.0);
+    if (FsStart(raw, lightVec) && FS_OZONE > 0.0 && FS_OZONE_GROUND > 0.0) loss = pow(max(FsOzoneGround(lightVec), 1e-9), vec3(fsOz));
+    return FsInscatter(raw, loss, abs(FragMu));
 }
 
 vec3 FsSkylight(vec3 nat, float muS)
@@ -621,23 +709,29 @@ vec3 FsSkylight(vec3 nat, float muS)
     if (NLights < 1) return nat;
     float dist;
     int best = FsLightAt(muS, dist);
-    float w;
-    vec3  fan = FsFantasy(nat, nat, best, 0.5, muS, 1.0, w);
-    if (FS_OZONE > 0.0 && w < 1.0 && dist < 1e-4)
-    {
-        FsPlanet();
-        if (fsOz > 0.0) nat *= FsSkyOzone(muS);
-    }
-    return mix(nat, fan, w);
+    bool ozone = FsLook(best, FS_OZONE_GROUND > 0.0 && dist < 1e-4);
+    vec3 nor = nat;
+    if (ozone && FS_OZONE > 0.0 && FS_OZONE_GROUND > 0.0) nor *= FsSkyOzone(muS);
+    if (FS_STRENGTH <= 0.0 || fsW <= 0.0) return nor;
+    return mix(nor, FsFantasy(nat, nat, best, 0.5, muS, 1.0), fsW);
 }
 
 //-----------------------------------------------------------------------------
 // irradiance by sky light
+#ifdef FS_SEA_ONCE
+vec3 fsHaze = vec3(0.0);     // haze under the light that irradiance was called for last
+vec3 FsGroundAny(bool horFix, vec3 lightVec);
+#endif
 // h - relative height (h = (r - planRadius) / atmoHeight)
 vec3 irradiance(float h, float muS)
 {
     float uMuS = (muS + MIN_MU_S) / (1.0 + MIN_MU_S);
-    return FsSkylight(texture(irradianceSampler, vec2(uMuS, h)).rgb * MieHorFade, muS);
+    vec3  sky = FsSkylight(texture(irradianceSampler, vec2(uMuS, h)).rgb * MieHorFade, muS);
+#ifdef FS_SEA_ONCE
+    fsHaze = FsGroundAny(abs(EyeMu - HorizonMu) < HorizonFixEps, normalize(LightPos[fsKnown] - FragPos));
+    fsKnown++;   // the next call is for the next light
+#endif
+    return sky;
 }
 
 //-----------------------------------------------------------------------------
@@ -752,8 +846,9 @@ inScatter.rgb *= rayleighFade;
 #endif
 
     // Hue, Saturation and Bright are applied in FsRecolor
-    fsLen = 1e9;
-    return FsInscatter(inScatter.rgb, lightVec, max(EyeMu, 0.0));
+    vec3 loss = vec3(1.0);
+    if (FsStart(inScatter.rgb, lightVec) && FS_OZONE > 0.0) loss = pow(max(FsOzone(lightVec), 1e-9), vec3(fsOz));
+    return FsInscatter(inScatter.rgb, loss, max(EyeMu, 0.0));
 }
 
 //-----------------------------------------------------------------------------
@@ -792,7 +887,11 @@ inScatter.rgb *= rayleighFade;
 
     return inScatter.rgb;
 }
-vec3 inscatterGround(vec3 lightVec) { return FsInscatter(FsRawGround(lightVec), lightVec, abs(FragMu)); }
+#ifdef FS_SEA_ONCE
+vec3 inscatterGround(vec3 lightVec) { return fsHaze; }
+#else
+vec3 inscatterGround(vec3 lightVec) { return FsInscatterGround(FsRawGround(lightVec), lightVec); }
+#endif
 
 //-----------------------------------------------------------------------------
 
@@ -845,14 +944,18 @@ inScatter.rgb *= rayleighFade;
 
     return inScatter.rgb;
 }
-vec3 inscatterGroundFix(vec3 lightVec) { return FsInscatter(FsRawGroundFix(lightVec), lightVec, abs(FragMu)); }
+#ifdef FS_SEA_ONCE
+vec3 inscatterGroundFix(vec3 lightVec) { return fsHaze; }
+#else
+vec3 inscatterGroundFix(vec3 lightVec) { return FsInscatterGround(FsRawGroundFix(lightVec), lightVec); }
+#endif
 // Both of the above in one, so that the coloring is compiled once
 #define FS_GROUND_ANY
 vec3 FsGroundAny(bool horFix, vec3 lightVec)
 {
     vec3 raw;
     if (horFix) raw = FsRawGroundFix(lightVec); else raw = FsRawGround(lightVec);
-    return FsInscatter(raw, lightVec, abs(FragMu));
+    return FsInscatterGround(raw, lightVec);
 }
 
 //-----------------------------------------------------------------------------

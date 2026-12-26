@@ -212,6 +212,7 @@ const vec3  FaceBitangent = vec3(0.0, 0.01, 0.0); // step vector mask to compute
 #include "rings_common.glh"
 #endif
 
+#define FS_PLANET   // Fantasy Starlight: this file says which light it works on (fsKnown)
 #ifdef ATMO
 #include "atmo_common.glh"
 #endif
@@ -1371,6 +1372,9 @@ void main()
     #endif
     for (int i=0; i<NLights; i++)
     {
+        #if defined(ATMO) && defined(FS_LIGHT_KNOWN)
+            fsKnown = i; // Fantasy Starlight
+        #endif
         // Calculate light vectors in object space
         vec3 lightPos = LightPos[i] - FragPos;
         vec3 lightVec = normalize(lightPos);
